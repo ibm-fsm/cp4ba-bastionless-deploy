@@ -1,11 +1,11 @@
-# CP4BA 25.0.1 Console-Based Installation Guide
+# CP4BA 24.0.1 Deployment Guide (Git Bash)
 
-## Complete OpenShift Console Installation for BAW Runtime
+## Complete OpenShift Installation for BAW Runtime
 
 **Environment:** Production BAW Runtime  
-**Installation Method:** OpenShift Web Console Only (No CLI)  
-**CP4BA Version:** 25.0.1 GA  
-**Databases:** Oracle, PostgreSQL  
+**Installation Method:** Git Bash (Windows) via CLI (Console alternative available)  
+**CP4BA Version:** 24.0.1 GA  
+**Databases:** Oracle Only (for v24.0.1)  
 **LDAP:** OpenLDAP (Lab)  
 **Storage:** NFS Client (Lab)  
 **Deployment Type:** Private Catalog (Namespace-Scoped)  
@@ -16,23 +16,25 @@
 
 1. [Overview](#overview)
 2. [Prerequisites](#prerequisites)
-3. [PostgreSQL Requirements & Setup (Foundational Services)](#postgresql-requirements--setup-foundational-services)
+3. [Oracle Database Preparation (Core CP4BA)](#oracle-database-preparation-core-cp4ba)
+4. [Installation Methods](#installation-methods)
+   - [Option 1: Windows Git Bash (Default)](#option-1-windows-git-bash-default)
+   - [Option 2: OpenShift Web Console](#option-2-openshift-web-console)
+5. [Appendix: PostgreSQL Requirements (Future v25.0.1 Prep)](#appendix-postgresql-requirements-future-v2501-prep)
 
 ---
 
 ## Overview
 
-This guide replicates the exact steps performed by the `cp4a-clusteradmin-setup.sh` script but uses only the OpenShift web console. It installs:
+This guide details the deployment of the Cloud Pak for Business Automation (CP4BA) Business Automation Workflow (BAW) runtime. 
 
-1. **Singleton Services** (cert-manager, licensing) - Cluster-wide prerequisites
-2. **CP4BA Operators** - In the target namespace with private catalogs
-3. **BAW Runtime** - Production workflow execution environment
+Because the installation environment is a Windows workstation, the primary method utilizes **Git Bash** combined with custom wrapper scripts to successfully execute the Linux-native `cp4a-clusteradmin-setup.sh` script. 
 
 ### Architecture
 
-- **Private Catalog Deployment:** All catalog sources in respective operator namespaces
-- **Namespace-Scoped:** Operators and operands in the same namespace (`cp4ba-test`)
-- **Singleton Services:** cert-manager in `ibm-cert-manager`, licensing in `ibm-licensing`
+- **Private Catalog Deployment:** All catalog sources in respective operator namespaces.
+- **Namespace-Scoped:** Operators and operands in the same namespace (`cp4ba-run`).
+- **Singleton Services:** cert-manager in `ibm-cert-manager`, licensing in `ibm-licensing`.
 
 ---
 
@@ -43,36 +45,184 @@ This guide replicates the exact steps performed by the `cp4a-clusteradmin-setup.
 | Item | Value | Notes |
 |------|-------|-------|
 | **IBM Entitlement Key** | Your key from MyIBM | Required for image pull |
-| **Target Namespace** | `cp4ba-test` | Where CP4BA will be installed |
+| **Target Namespace** | `cp4ba-run` | Where CP4BA will be installed |
 | **Storage Class** | `nfs-client` | For persistent volumes |
 | **LDAP Server** | `openldap.openldap.svc.cluster.local:389` | OpenLDAP service |
 | **LDAP Bind DN** | `cn=admin,dc=example,dc=com` | LDAP admin user |
 | **LDAP Base DN** | `dc=example,dc=com` | LDAP search base |
-| **Oracle JDBC URLs** | See database preparation | For each database |
 
-### Oracle Database Preparation (Core CP4BA)
+### Git Bash Workstation Requirements
 
-You must have Oracle databases created with these users and tablespaces for the core business automation components:
+Ensure your Windows Git Bash environment has the following software available in the `$PATH`:
 
-| Database | User | Tablespace | Purpose |
-|----------|------|------------|---------|
-| GCDDB | GCDDB_USER | GCDDB_DATA | Global Configuration Database |
-| BAWINS1DOCS | BAWINS1DOCS_USER | BAWINS1DOCS_DATA | Design Object Store |
-| BAWINS1DOS | BAWINS1DOS_USER | BAWINS1DOS_DATA | Target Object Store |
-| BAWINS1TOS | BAWINS1TOS_USER | BAWINS1TOS_DATA | Target Object Store |
-| AEOS | AEOS_USER | AEOS_DATA | Application Engine Object Store |
-| ICNDB | ICNDB_USER | ICNDB_DATA | Business Automation Navigator |
-| BAWINS1DB | BAWINS1DB_USER | BAWINS1DB_DATA | BAW Server Database |
+*   **Java:** OpenJDK 17 (`java -version`)
+*   **OpenShift CLI:** `oc` v4.18+ (Must match target cluster)
+*   **Kubernetes CLI:** `kubectl` v1.35+
+*   **Python:** v3.6.8 or newer
+*   **GNU Utilities:** `base64`, `grep`, `awk` (Native to Git Bash)
+*   **YQ:** Windows binary of `yq` v4.x (must be named `yq.exe` in your path)
 
 ---
 
-## PostgreSQL Requirements & Setup (Foundational Services)
+## Installation Methods
 
-> **⚠️ IMPORTANT: CP4BA v25.0.1 Requirement** > CP4BA version 25.0.1 strictly requires an **external PostgreSQL 16.x** database server to back IBM Cloud Pak foundational services (Zen and Identity Management). This database must be configured with **certificate-based access** (mutual TLS), not standard username/password authentication.
+### Option 1: Windows Git Bash (Default)
 
-### 1. Provisioning Specifications
+Follow these steps to run the Linux-native cluster admin setup scripts locally on Windows using Git Bash.
 
-Provide the following infrastructure specifications to the database administration team to provision the base server. 
+#### 1. Clone the Repository
+Clone the specific 24.0.1 branch of the IBM `cert-kubernetes` repository:
+```bash
+git clone -b 24.0.1 https://github.com/icp4a/cert-kubernetes
+cd cert-kubernetes/scripts
+
+```
+
+#### 2. Apply Image Content Source Policy (ICSP)
+
+In an air-gapped environment, you must apply an Image Content Source Policy (ICSP) to redirect OpenShift from the external IBM registries (`cp.icr.io`) to your internal private registry. 
+
+Choose the option below that matches your mirroring method:
+
+**Option A: You used the official IBM mirroring process (`oc ibm-pak`)**
+
+If you used the official tools, the mirroring script automatically generated the required ICSP file for you. You just need to apply it:
+```bash
+# The file is typically located in your working directory under:
+# .ibm-pak/data/mirror/<case-name>/<case-version>/image-content-source-policy.yaml
+
+oc apply -f <path-to-generated-icsp.yaml>
+```
+
+**Option B: You used a custom or manual mirroring process**
+
+If your team mirrored the images manually or via a custom CI/CD pipeline, you must create the ICSP file yourself. 
+
+Create a file named `custom-icsp.yaml` and update the `mirrors` paths to match your specific private registry environment (e.g., replacing `artifactory.gym.lan:8443/docker-local` with your actual registry hostname and repository path):
+
+```yaml
+apiVersion: operator.openshift.io/v1alpha1
+kind: ImageContentSourcePolicy
+metadata:
+  name: ibm-cp-automation
+spec:
+  repositoryDigestMirrors:
+  - mirrors:
+    - artifactory.gym.lan:8443/docker-local/cp
+    source: cp.icr.io/cp
+  - mirrors:
+    - artifactory.gym.lan:8443/docker-local/cpopen
+    source: icr.io/cpopen
+```
+
+Apply the custom file:
+```bash
+oc apply -f custom-icsp.yaml
+```
+
+**Verify the ICSP**
+
+Regardless of which option you used, verify that the policy was successfully applied to the cluster:
+```bash
+oc get imageContentSourcePolicy
+```
+*(Note: It may take a few minutes for the OpenShift nodes to update their configuration and reflect the new source policy).*
+
+#### 3. Windows-Compatible Workarounds
+
+**A. Fake Podman Wrapper**
+
+Create a fake `podman` script to bypass Linux-specific podman checks:
+```bash
+cat << 'EOF' > podman
+#!/bin/bash
+COMMAND="$1"
+shift
+case "$COMMAND" in
+    "login")
+        echo "Login Succeeded!" >&2
+        exit 0
+        ;;
+    "pull")
+        echo "Simulating pull..." >&2
+        exit 0
+        ;;
+    "version")
+        echo "podman version 4.9.0 (fake)"
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+EOF
+
+chmod +x podman
+export PATH=$PATH:$(pwd)
+```
+
+**B. YQ Linux Wrapper**
+
+Overwrite the IBM-provided Linux binaries with a wrapper pointing to your Windows `yq.exe`:
+
+```bash
+cat << 'EOF' > yq_wrapper.sh
+#!/bin/bash
+yq.exe "$@"
+EOF
+
+chmod +x yq_wrapper.sh
+cp yq_wrapper.sh helper/yq/yq_linux_amd64
+cp yq_wrapper.sh cpfs/yq/amd64/yq_linux_amd64
+
+```
+
+#### 5. Execute the Setup Script
+
+Convert the line endings to prevent Windows `\r` lexer errors and execute:
+
+```bash
+oc login <your-cluster-url>
+oc project cp4ba-run
+
+dos2unix cp4a-clusteradmin-setup.sh
+./cp4a-clusteradmin-setup.sh
+
+```
+
+---
+
+### Option 2: OpenShift Web Console
+
+<details>
+<summary><b>Click to expand Web Console instructions (No CLI)</b></summary>
+<br>
+
+This alternative replicates the exact steps performed by the `cp4a-clusteradmin-setup.sh` script but uses only the OpenShift web console. It installs:
+
+1. **Singleton Services** (cert-manager, licensing) - Cluster-wide prerequisites
+2. **CP4BA Operators** - In the target namespace with private catalogs
+3. **BAW Runtime** - Production workflow execution environment
+
+**Steps:**
+
+1. Navigate to **Administration > Namespaces** and create `cp4ba-test`.
+2. Deploy the **IBM Certificate Manager** and **IBM Licensing** operators in their respective singleton namespaces (`ibm-cert-manager`, `ibm-licensing`).
+3. Apply the CatalogSource YAMLs directly in the `cp4ba-test` namespace to ensure a private catalog deployment.
+4. Navigate to **Operators > OperatorHub**, select the `cp4ba-test` project, and install the **Cloud Pak for Business Automation** operator.
+5. Create the `ICP4ACluster` Custom Resource (CR) in the UI, selecting the BAW capability and configuring your Oracle database connection parameters.
+
+</details>
+
+---
+
+## Appendix: PostgreSQL Requirements (Future v25.0.1 Prep)
+
+> **⚠️ IMPORTANT CONTEXT**
+>
+> The current deployment utilizes **CP4BA v24.0.1**, which does not strictly require external database management for IBM foundational services. However, this documentation is preserved for future planning. **CP4BA v25.0.1** enforces a strict requirement for an external PostgreSQL 16.x database server to back IBM Cloud Pak foundational services (Zen and Identity Management) using **certificate-based access** (mutual TLS). 
+
+### 1. Provisioning Specifications (v25.0.1+)
 
 | Resource | Baseline Requirement | Notes |
 |----------|----------------------|-------|
@@ -84,8 +234,6 @@ Provide the following infrastructure specifications to the database administrati
 | **Required Databases** | `zen`, `im` | For platform services and identity management |
 | **Authentication** | Certificate-based | Passwords are not used for app-to-db connections |
 | **TLS/SSL** | Required | Server must present valid cert chain to OpenShift |
-
----
 
 ### 2. Setting Up Certificates for External Database Server
 
@@ -160,13 +308,10 @@ openssl x509 -in root.pem -noout -subject -issuer -startdate -enddate
 openssl x509 -in postgres.pem -noout -subject -issuer -startdate -enddate
 ```
 
----
-
 ### 3. Configuring the PostgreSQL Database Server
 
-Once the server is provisioned and certificates are generated, configure the database engine to enforce mutual TLS.
-
 **A. Copy certificates to the PostgreSQL data directory** *(Assuming default PostgreSQL 16 paths)*
+
 ```bash
 cp -p server.crt /var/lib/pgsql/16/data/server.crt
 cp -p server.key /var/lib/pgsql/16/data/server.key
@@ -175,7 +320,8 @@ chown postgres:postgres /var/lib/pgsql/16/data/server.*
 chown postgres:postgres /var/lib/pgsql/16/data/root.*
 ```
 
-**B. Update `postgresql.conf`** Access the shell prompt for `postgres` and edit the main configuration file:
+**B. Update `postgresql.conf`** 
+
 ```bash
 su - postgres
 cd $PGDATA
@@ -193,7 +339,8 @@ ssl_key_file = 'server.key'
 shared_buffers = 4GB # Set between 15% - 20% of total system RAM
 ```
 
-**C. Update `pg_hba.conf`** Edit the host-based authentication file to enforce certificate-based logins.
+**C. Update `pg_hba.conf`**
+
 ```bash
 vi pg_hba.conf
 ```
@@ -202,11 +349,7 @@ Add the following line to enable SSL encryption and cert auth for all connection
 hostssl    all             all             0.0.0.0/0               cert
 ```
 
----
-
 ### 4. Creating Database Objects
-
-Configure the local `psql` client to authenticate using the `postgres` client certificate generated in Step 2 so you can run the required object creation scripts.
 
 #### A. Configure Local Admin Client
 ```bash
@@ -254,7 +397,6 @@ psql -U postgres -d im -c "ALTER DATABASE im SET timezone TO 'Etc/UTC';"
 ```
 
 #### D. Restart PostgreSQL
-Restart the server to apply all configuration and connection changes:
 ```bash
 sudo systemctl restart postgresql-16
 ```
