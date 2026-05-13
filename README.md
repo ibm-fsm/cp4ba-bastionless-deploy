@@ -16,11 +16,10 @@
 
 1. [Overview](#overview)
 2. [Prerequisites](#prerequisites)
-3. [Oracle Database Preparation (Core CP4BA)](#oracle-database-preparation-core-cp4ba)
-4. [Installation Methods](#installation-methods)
+3. [Installation Methods](#installation-methods)
    - [Option 1: Windows Git Bash (Default)](#option-1-windows-git-bash-default)
    - [Option 2: OpenShift Web Console](#option-2-openshift-web-console)
-5. [Appendix: PostgreSQL Requirements (Future v25.0.1 Prep)](#appendix-postgresql-requirements-future-v2501-prep)
+4. [Appendix: PostgreSQL Requirements (Future v25.0.1 Prep)](#appendix-postgresql-requirements-future-v2501-prep)
 
 ---
 
@@ -51,16 +50,26 @@ Because the installation environment is a Windows workstation, the primary metho
 | **LDAP Bind DN** | `cn=admin,dc=example,dc=com` | LDAP admin user |
 | **LDAP Base DN** | `dc=example,dc=com` | LDAP search base |
 
+### Air-Gapped / Mirrored Registry Requirements
+
+If you are deploying from a private or air-gapped registry (such as JFrog Artifactory), please note the following critical requirement regarding image tags:
+
+*   **Catalog Images MUST be Tagged:** While standard OpenShift operator pods pull their core images strictly by their immutable SHA256 digests, the OpenShift Operator Lifecycle Manager (OLM) requires standard semantic tags (e.g., `v24.0.1-fbc...`, `4.8.0`) to load the initial installation catalogs. 
+*   You must ensure that all catalog images (e.g., `ibm-cp-automation-catalog`, `ibm-fncm-catalog`, `ibm-zen-operator-catalog`) have their tags preserved when pushed to your local registry. If the catalogs are imported strictly as untagged digests, the OpenShift cluster will not be able to read them and the installation will be blocked.
+
 ### Git Bash Workstation Requirements
 
-Ensure your Windows Git Bash environment has the following software available in the `$PATH`:
+Ensure your Windows Git Bash environment has the following software available. We highly recommend creating a dedicated directory such as `/c/bin/openshift/` and adding it to your `$PATH`:
 
 *   **Java:** OpenJDK 17 (`java -version`)
 *   **OpenShift CLI:** `oc` v4.18+ (Must match target cluster)
-*   **Kubernetes CLI:** `kubectl` v1.35+
+*   **Kubernetes CLI:** `kubectl` v1.30+ (Must be within +/- 1 minor version of the cluster's Kubernetes version)
 *   **Python:** v3.6.8 or newer
 *   **GNU Utilities:** `base64`, `grep`, `awk` (Native to Git Bash)
-*   **YQ:** Windows binary of `yq` v4.x (must be named `yq.exe` in your path)
+*   **yq (CRITICAL):** The IBM deployment scripts contain a split dependency. You **MUST** have both v3 and v4 of the Windows binaries installed simultaneously:
+    *   Download v3 (e.g., v3.4.1) and save it specifically as `yq3.exe` inside `/c/bin/openshift/`.
+    *   Download v4 (e.g., v4.53.2) and save it specifically as `yq4.exe` inside `/c/bin/openshift/`.
+    *   *Note: Do not name either of them just `yq.exe`. The wrapper scripts will explicitly call `yq3.exe` and `yq4.exe` to route the correct version to the correct IBM script.*
 
 ---
 
@@ -161,33 +170,289 @@ chmod +x podman
 export PATH=$PATH:$(pwd)
 ```
 
-**B. YQ Linux Wrapper**
+**B. YQ Linux Wrappers (v3 and v4 Split)**
 
-Overwrite the IBM-provided Linux binaries with a wrapper pointing to your Windows `yq.exe`:
+Because the IBM scripts require two different versions of `yq`, we must create two separate wrappers to route the correct executable to the appropriate scripts.
 
+First, create and apply the v3 wrapper for the core deployment scripts:
 ```bash
-cat << 'EOF' > yq_wrapper.sh
+cat << 'EOF' > helper_yq_wrapper.sh
 #!/bin/bash
-yq.exe "$@"
+yq3.exe "$@"
 EOF
 
-chmod +x yq_wrapper.sh
-cp yq_wrapper.sh helper/yq/yq_linux_amd64
-cp yq_wrapper.sh cpfs/yq/amd64/yq_linux_amd64
-
+chmod +x helper_yq_wrapper.sh
+cp helper_yq_wrapper.sh helper/yq/yq_linux_amd64
+cp helper_yq_wrapper.sh helper/yq/yq
 ```
 
-#### 5. Execute the Setup Script
+Next, create and apply the v4 wrapper for the Foundational Services (CPFS) scripts:
+```bash
+cat << 'EOF' > cpfs_yq_wrapper.sh
+#!/bin/bash
+yq4.exe "$@"
+EOF
 
-Convert the line endings to prevent Windows `\r` lexer errors and execute:
+chmod +x cpfs_yq_wrapper.sh
+cp cpfs_yq_wrapper.sh cpfs/yq/amd64/yq_linux_amd64
+cp cpfs_yq_wrapper.sh cpfs/yq/amd64/yq
+```
+
+#### 4. Execute the Setup Script
+
+Installing the Cloud Pak catalog and operator instances.
 
 ```bash
 oc login <your-cluster-url>
-oc project cp4ba-run
 
-dos2unix cp4a-clusteradmin-setup.sh
 ./cp4a-clusteradmin-setup.sh
 
+```
+
+Sample dialog and output:
+
+```
+[INFO] Setting up the cluster for IBM Cloud Pak for Business Automation
+
+Do you wish setup your cluster for a online based CP4BA deployment or for a airgap/offline based CP4BA deployment :
+1) Online
+2) Offline/Airgap
+Enter a valid option [1 to 2]: 2
+
+Select the cloud platform to deploy:
+1) RedHat OpenShift Kubernetes Service (ROKS) - Public Cloud
+2) Openshift Container Platform (OCP) - Private Cloud
+Enter a valid option [1 to 2]: 2
+
+ATTENTION: The Airgap / Offline Mode only supports "Production" deployment type. Selecting "Production" as the deployment type.
+
+[NOTES] If you are planning to enable FIPS for CP4BA deployment, this script can perform a check on the OCP cluster to ensure the compute nodes have FIPS enabled.
+Do you want to proceed with this check? (Yes/No, default: No): No
+
+[NOTES] You can install the CP4BA deployment as either a private catalog (namespace scope) or the global catalog namespace (GCN). The private option uses the same target namespace of the CP4BA deployment, the GCN uses the openshift-marketplace namespace.
+Do you want to deploy CP4BA using private catalog (recommended)? (Yes/No, default: Yes): Yes
+
+[NOTES] CP4BA deployment supports separation of operators and operands, the script can deploy CP4BA operators and it's capabilities in different projects.
+Do you want to deploy CP4BA as separation of operators and operands? (Yes/No, default: No): No
+
+Where do you want to deploy Cloud Pak for Business Automation?
+Enter the name for a new project or an existing project (namespace): cp4ba-run
+
+...
+
+This script prepares the OLM for the deployment of some Cloud Pak for Business Automation capabilities
+
+
+Here are the existing users on this cluster:
+1) Cluster Admin
+Enter an existing username in your cluster, valid option [1 to 1], non-admin is suggested: 1
+ATTENTION: When you run cp4a-deployment.sh script, please use cluster admin user.
+
+[INFO] Creating cp4ba-fips-status configMap in the project "cp4ba-run"
+
+[✔] Created cp4ba-fips-status configMap in the project "cp4ba-run".
+Please make sure that you have completed the following checklist items before proceeding with the offline/airgap cluster setup mode
+1) Mirroring of Images to the Private Registry
+2) Update Global Pull Secret to include login credentials to the Private Registry images have been mirrored into
+3) Creation of appropriate Image Content Source Policy that reflects the Private Registry
+
+Follow the instructions to complete the above steps if required
+
+https://www.ibm.com/docs/en/cloud-paks/cp-biz-automation/24.0.0?topic=icmppd-option-2-preparing-your-cluster-air-gapped-offline-deployment
+
+Do you want to proceed with the offline/airgap cluster setup (Yes/No, default: No): Yes
+
+Starting with the offline/airgap cluster setup process....
+[INFO] Applying the latest IBM CP4BA Operator catalog source...
+
+[✔] IBM CP4BA Operator catalog source Updated!
+
+
+[INFO] Starting to install IBM Cert Manager and IBM Licensing Operator ...
+
+[✔] ibm-licensing-catalog/ibm-cert-manager-catalog pod ready!
+All arguments passed into the setup_singleton.sh: --enable-licensing --license-accept --enable-private-catalog --yq /c/Users/8A5245897/cp4ba/cert-kubernetes/scripts/cpfs/yq/amd64/yq -c v4.2
+
+[✔] oc command available
+[✔] /c/Users/8A5245897/cp4ba/cert-kubernetes/scripts/cpfs/yq/amd64/yq command available
+[✔] oc command logged in as kube:admin
+[✔] Channel v4.2 is valid
+[INFO] Major version is greater than 3, skipping delegation check
+[✗] Flag --enable-private-catalog is enabled, please make sure the CatalogSource is deployed in the same namespace as operator
+
+# Check migrating LTSR ibm-licensing-operator
+[INFO] There is no LTSR ibm-licensing-operator to migrate, skipping
+# Check migrating and deactivating LTSR ibm-cert-manager-operator
+[INFO] LTSR ibm-cert-manager-operator already deactivated, skipping
+# Installing cert-manager
+
+[✗] There is a cert-manager Subscription already
+
+[✗] There is a cert-manager-webhook pod Running, so most likely another cert-manager is already installed
+
+[INFO] Continue to upgrade check
+
+[INFO] Upgrading ibm-cert-manager-operator to channel: v4.2
+
+# Validate CatalogSource for operator ibm-cert-manager-operator in ibm-cert-manager namespace
+[✔] CatalogSource ibm-cert-manager-catalog from ibm-cert-manager CatalogSourceNamespace is available for ibm-cert-manager-operator in ibm-cert-manager namespace
+# Checking whether Namespace ibm-cert-manager exist...
+[✔] Namespace ibm-cert-manager already exists. Skip creating
+
+# Checking whether OperatorGroup in ibm-cert-manager exist...
+[✔] OperatorGroup already exists in ibm-cert-manager. Skip creating
+
+# Updating ibm-cert-manager-operator in namesapce ibm-cert-manager...
+[INFO] v4.2 is equal to v4.2
+[INFO] catalogsource ibm-cert-manager-catalog is the same as ibm-cert-manager-catalog
+[INFO] ibm-cert-manager-operator has already updated channel v4.2 and catalogsource ibm-cert-manager-catalog in the subscription.
+subscription.operators.coreos.com/ibm-cert-manager-operator configured
+[✔] Successfully patched subscription ibm-cert-manager-operator in ibm-cert-manager
+[INFO] Waiting for operator ibm-cert-manager-operator to be upgraded
+[✔] Operator ibm-cert-manager-operator is upgraded to latest version in channel v4.2
+
+[INFO] Waiting for operator ibm-cert-manager-operator CSV in namespace ibm-cert-manager to be bound to Subscription
+[✔] Operator ibm-cert-manager-operator CSV in namespace ibm-cert-manager is bound to Subscription
+
+[INFO] Waiting for operator ibm-cert-manager-operator in namespace ibm-cert-manager to become available
+[✔] Operator ibm-cert-manager-operator in namespace ibm-cert-manager is available
+
+# Accepting license for certmanagerconfig.operator.ibm.com default in namespace ...
+[✔] License accepted for certmanagerconfig.operator.ibm.com default
+
+# Validate CatalogSource for operator ibm-licensing-operator-app in ibm-licensing namespace
+[✔] CatalogSource ibm-licensing-catalog from ibm-licensing CatalogSourceNamespace is available for ibm-licensing-operator-app in ibm-licensing namespace
+# Installing licensing
+
+[✗] There is an ibm-licensing-operator-app Subscription already, so will upgrade it
+
+# Checking whether Namespace ibm-licensing exist...
+[✔] Namespace ibm-licensing already exists. Skip creating
+
+# Checking whether OperatorGroup in ibm-licensing exist...
+[✔] OperatorGroup already exists in ibm-licensing. Skip creating
+
+# Updating ibm-licensing-operator-app in namesapce ibm-licensing...
+[INFO] v4.2 is equal to v4.2
+[INFO] catalogsource ibm-licensing-catalog is the same as ibm-licensing-catalog
+[INFO] ibm-licensing-operator-app has already updated channel v4.2 and catalogsource ibm-licensing-catalog in the subscription.
+subscription.operators.coreos.com/ibm-licensing-operator-app configured
+[✔] Successfully patched subscription ibm-licensing-operator-app in ibm-licensing
+[INFO] Waiting for operator ibm-licensing-operator-app to be upgraded
+[✔] Operator ibm-licensing-operator-app is upgraded to latest version in channel v4.2
+
+[INFO] Waiting for operator ibm-licensing-operator-app CSV in namespace ibm-licensing to be bound to Subscription
+[✔] Operator ibm-licensing-operator-app CSV in namespace ibm-licensing is bound to Subscription
+
+[INFO] Waiting for operator ibm-licensing-operator in namespace ibm-licensing to become available
+[✔] Operator ibm-licensing-operator in namespace ibm-licensing is available
+
+[INFO] Waiting for ibmlicensing instance to be present.
+[✔] ibmlicensing instance present
+
+# Accepting license for ibmlicensing instance in namespace ...
+[✔] License accepted for ibmlicensing instance
+
+[INFO] Checking cert manager readiness.
+[INFO] Waiting for pod cert-manager-webhook to be running ...
+[✔] Pod cert-manager-webhook is running.
+
+#  Smoke test for Cert Manager existence...
+[INFO] Creating following issuer:
+
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: test-issuer
+  namespace: ibm-cert-manager
+spec:
+  selfSigned: {}
+
+issuer.cert-manager.io/test-issuer created
+[INFO] Creating following certificate:
+
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: test-certificate
+  namespace: ibm-cert-manager
+spec:
+  commonName: test-certificate
+  issuerRef:
+    kind: Issuer
+    name: test-issuer
+  secretName: test-certificate-secret
+
+certificate.cert-manager.io/test-certificate created
+[INFO] Waiting for Issuer test-issuer in namespace ibm-cert-manager to be Ready
+[✔] Issuer test-issuer in namespace ibm-cert-manager is Ready
+
+[INFO] Waiting for Certificate test-certificate in namespace ibm-cert-manager to be Ready
+[✔] Certificate test-certificate in namespace ibm-cert-manager is Ready
+
+[INFO] Deleting test-issuer Issuer ...
+issuer.cert-manager.io "test-issuer" deleted
+
+[INFO] Deleting test-certificate Certificate ...
+certificate.cert-manager.io "test-certificate" deleted
+
+[INFO] Deleting 2863secret_name Secret ...
+secret "test-certificate-secret" deleted
+
+[✔] Cert manager is ready.
+
+[INFO] SETUP_SINGLETON_STATUS : 0
+
+[INFO] setup_singleton.sh script executed successfully; hence there is a cert-manager present on the cluster
+
+Waiting for the Cloud Pak for Business Automation operator to be ready. This might take a few minutes...
+
+ibm-cp4a-operator-catalog         ibm-cp4a-operator                       grpc   IBM         86m
+Found existing ibm operator catalog source, updating it
+catalogsource.operators.coreos.com/ibm-cp4a-operator-catalog unchanged
+catalogsource.operators.coreos.com/ibm-opencontent-flink unchanged
+catalogsource.operators.coreos.com/ibm-cs-opensearch-catalog unchanged
+catalogsource.operators.coreos.com/ibm-cert-manager-catalog unchanged
+catalogsource.operators.coreos.com/ibm-licensing-catalog unchanged
+catalogsource.operators.coreos.com/ibm-cs-install-catalog-v4-9-0 unchanged
+catalogsource.operators.coreos.com/bts-operator-v3-35-1 unchanged
+catalogsource.operators.coreos.com/ibm-iam-operator-catalog-4-8-0 unchanged
+catalogsource.operators.coreos.com/ibm-zen-operator-catalog-6-0-4 unchanged
+catalogsource.operators.coreos.com/ibm-events-operator-catalog unchanged
+catalogsource.operators.coreos.com/cloud-native-postgresql-catalog unchanged
+catalogsource.operators.coreos.com/ibm-fncm-operator-catalog unchanged
+IBM Operator Catalog source updated!
+
+[INFO] Waiting for CP4BA Operator Catalog pod initialization
+
+[INFO] CP4BA Operator Catalog is running...
+ibm-cp4a-operator-catalog-275lq                                   1/1   Running     0     86m
+Found operator group
+NAME                              AGE
+ibm-cp4a-operator-catalog-group   79m
+subscription.operators.coreos.com/ibm-cp4a-operator-catalog-subscription unchanged
+CP4BA Operator Subscription Created!
+
+
+[INFO] Waiting for CP4BA operator pod initialization
+
+CP4BA operator is running...
+ibm-cp4a-operator-6db7f559f4-m2ltm
+
+
+[INFO] Waiting for CP4BA Content operator pod initialization
+
+CP4BA Content operator is running...
+ibm-content-operator-6b86df6c47-ndlcr
+
+
+Label the default namespace to allow network policies to open traffic to the ingress controller using a namespaceSelector...namespace/default not labeled
+Done
+
+Storage classes are needed to run the deployment script. For the Starter deployment scenario, you may use one (1) storage class.  For an Production deployment, the deployment script will ask for three (3) storage classes to meet the slow, medium, and fast storage for the configuration of CP4BA components.  If you don't have three (3) storage classes, you can use the same one for slow, medium, or fast.  Note that you can get the existing storage class(es) in the environment by running the following command: oc get storageclass. Take note of the storage classes that you want to use for deployment.
+NAME                   PROVISIONER                                                     RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+nfs-client (default)   cluster.local/nfs-provisioner-nfs-subdir-external-provisioner   Delete          Immediate              true                   34d
+thin-csi               csi.vsphere.vmware.com                                          Delete          WaitForFirstConsumer   true                   36d
 ```
 
 ---
