@@ -87,35 +87,34 @@ cd cert-kubernetes/scripts
 
 ```
 
-#### 2. Apply Image Content Source Policy (ICSP)
+#### 2. Apply Image Mirror Sets (IDMS / ITMS)
 
-In an air-gapped environment, you must apply an Image Content Source Policy (ICSP) to redirect OpenShift from the external IBM registries (`cp.icr.io`) to your internal private registry. 
+In modern OpenShift environments, redirecting the cluster from external IBM registries (`cp.icr.io`) to your internal private registry is handled using an `ImageDigestMirrorSet` (IDMS) and an `ImageTagMirrorSet` (ITMS) instead of the older Image Content Source Policy (ICSP). 
 
-Choose the option below that matches your mirroring method:
+If your team mirrored the images manually or via a custom CI/CD pipeline, you must create the mirror set files yourself. 
 
-**Option A: You used the official IBM mirroring process (`oc ibm-pak`)**
-
-If you used the official tools, the mirroring script automatically generated the required ICSP file for you. You just need to apply it:
-```bash
-# The file is typically located in your working directory under:
-# .ibm-pak/data/mirror/<case-name>/<case-version>/image-content-source-policy.yaml
-
-oc apply -f <path-to-generated-icsp.yaml>
-```
-
-**Option B: You used a custom or manual mirroring process**
-
-If your team mirrored the images manually or via a custom CI/CD pipeline, you must create the ICSP file yourself. 
-
-Create a file named `custom-icsp.yaml` and update the `mirrors` paths to match your specific private registry environment (e.g., replacing `artifactory.gym.lan:8443/docker-local` with your actual registry hostname and repository path):
+Create a file named `cp4ba-mirrorsets.yaml` and update the `mirrors` paths to match your specific private registry environment. Here is the layout:
 
 ```yaml
-apiVersion: operator.openshift.io/v1alpha1
-kind: ImageContentSourcePolicy
+apiVersion: config.openshift.io/v1
+kind: ImageTagMirrorSet
 metadata:
-  name: ibm-cp-automation
+  name: ibm-cp4ba-image-tag-mirror
 spec:
-  repositoryDigestMirrors:
+  imageTagMirrors:
+  - mirrors:
+    - artifactory.gym.lan:8443/docker-local/cp
+    source: cp.icr.io/cp
+  - mirrors:
+    - artifactory.gym.lan:8443/docker-local/cpopen
+    source: icr.io/cpopen
+---
+apiVersion: config.openshift.io/v1
+kind: ImageDigestMirrorSet
+metadata:
+  name: ibm-cp4ba-image-digest-mirror
+spec:
+  imageDigestMirrors:
   - mirrors:
     - artifactory.gym.lan:8443/docker-local/cp
     source: cp.icr.io/cp
@@ -126,14 +125,14 @@ spec:
 
 Apply the custom file:
 ```bash
-oc apply -f custom-icsp.yaml
+oc apply -f cp4ba-mirrorsets.yaml
 ```
 
-**Verify the ICSP**
+**Verify the Mirror Sets**
 
-Regardless of which option you used, verify that the policy was successfully applied to the cluster:
+Regardless of which option you used, verify that the policies were successfully applied to the cluster:
 ```bash
-oc get imageContentSourcePolicy
+oc get imagedigestmirrorset,imagetagmirrorset
 ```
 *(Note: It may take a few minutes for the OpenShift nodes to update their configuration and reflect the new source policy).*
 
@@ -198,7 +197,38 @@ cp cpfs_yq_wrapper.sh cpfs/yq/amd64/yq_linux_amd64
 cp cpfs_yq_wrapper.sh cpfs/yq/amd64/yq
 ```
 
-#### 4. Execute the Setup Script
+#### 4. (Optional) Manually Install Red Hat Cert-Manager
+
+This is an optional step. If you skip this step, the installer in the next step will automatically install IBM cert-manager. However, Red Hat cert-manager is fully supported and can be installed manually if preferred.
+
+To install Red Hat cert-manager:
+
+```bash
+# Create the cert-manager namespace
+oc create namespace cert-manager
+
+# Install the Red Hat cert-manager operator
+cat << EOF | oc apply -f -
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: openshift-cert-manager-operator
+  namespace: cert-manager
+spec:
+  channel: stable-v1
+  installPlanApproval: Automatic
+  name: openshift-cert-manager-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+EOF
+
+# Wait for the operator to be ready
+oc wait --for=condition=Ready pod -l app.kubernetes.io/name=cert-manager -n cert-manager --timeout=300s
+```
+
+**Note:** If Red Hat cert-manager is installed, the IBM installer will detect it and skip the IBM cert-manager installation. Both cert-manager implementations are fully supported by CP4BA.
+
+#### 5. Execute the Setup Script
 
 Installing the Cloud Pak catalog and operator instances.
 
