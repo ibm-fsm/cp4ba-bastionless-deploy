@@ -177,7 +177,28 @@ First, create and apply the v3 wrapper for the core deployment scripts:
 ```bash
 cat << 'EOF' > helper_yq_wrapper.sh
 #!/bin/bash
-yq3.exe "$@"
+
+# Create an array to hold the sanitized arguments
+args=()
+
+for arg in "$@"; do
+  if [[ "$arg" == "-M" ]]; then
+    # Drop the unrecognized -M flag entirely
+    continue
+  elif [[ "$arg" == "-a" ]]; then
+    # When we see -a, immediately attach the required 'append' strategy
+    args+=("-a" "append")
+  elif [[ "$arg" == "update" || "$arg" == "append" || "$arg" == "overwrite" ]]; then
+    # If the script ever passes a valid strategy string on its own, drop it so we don't duplicate
+    continue
+  else
+    # Keep all other arguments intact (like 'm', '-i', and file paths)
+    args+=("$arg")
+  fi
+done
+
+# Execute your Windows yq3.exe with the perfectly translated arguments
+yq3.exe "${args[@]}"
 EOF
 
 chmod +x helper_yq_wrapper.sh
@@ -204,26 +225,34 @@ This is an optional step. If you skip this step, the installer in the next step 
 To install Red Hat cert-manager:
 
 ```bash
-# Create the cert-manager namespace
-oc create namespace cert-manager
-
 # Install the Red Hat cert-manager operator
 cat << EOF | oc apply -f -
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cert-manager-operator
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: cert-manager-operator-group
+  namespace: cert-manager-operator
+spec:
+  targetNamespaces:
+  - cert-manager-operator
+---
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
 metadata:
   name: openshift-cert-manager-operator
-  namespace: cert-manager
+  namespace: cert-manager-operator
 spec:
   channel: stable-v1
-  installPlanApproval: Automatic
   name: openshift-cert-manager-operator
   source: redhat-operators
   sourceNamespace: openshift-marketplace
 EOF
 
-# Wait for the operator to be ready
-oc wait --for=condition=Ready pod -l app.kubernetes.io/name=cert-manager -n cert-manager --timeout=300s
 ```
 
 **Note:** If Red Hat cert-manager is installed, the IBM installer will detect it and skip the IBM cert-manager installation. Both cert-manager implementations are fully supported by CP4BA.
@@ -484,6 +513,63 @@ NAME                   PROVISIONER                                              
 nfs-client (default)   cluster.local/nfs-provisioner-nfs-subdir-external-provisioner   Delete          Immediate              true                   34d
 thin-csi               csi.vsphere.vmware.com                                          Delete          WaitForFirstConsumer   true                   36d
 ```
+
+#### Known Issue: False-Negative LDAP Group Validation (cp4a-prerequisites.sh)
+
+When validating a directory that utilizes custom group structures or non-default schema mappings for your Cloud Pak for Business Automation deployment, you may encounter a false-negative validation failure during the pre-flight checks. 
+
+**What is the bug?**  
+The `cp4a-prerequisites.sh` validation script relies on a compiled Java utility called `LdapTest.jar` to verify directory connectivity. While your `cp4ba_LDAP.property` file contains the correct mapping overrides (such as `LDAP_GROUP_MEMBERSHIP_SEARCH_FILTER` and `LDAP_GROUP_MEMBER_ID_MAP`), the underlying bash wrapper script fails to pass these specific arguments to the Java executable. Consequently, the Java tool falls back to its default schema parsing rules. If your directory groups deviate from these hardcoded defaults, the utility fails to find the expected attributes and incorrectly flags the group as invalid.
+
+**What you will see in the output:**  
+The script will successfully connect to the directory and authenticate your user, but it will fail the group validation phase. Your console output will look similar to this:
+
+```text
+[✔] Connected to LDAP "..." using BindDN:"" successfuly, PASSED!
+
+LDAP Users Summary
+---------------------------------------------------------
+   LDAP User Name    | Valid LDAP User | Authentication
+---------------------------------------------------------
+      bawadmin       | true            | true
+---------------------------------------------------------
+
+LDAP Groups Summary
+----------------------------------------
+  LDAP Group Name    | Valid LDAP Group
+----------------------------------------
+     bawadmins       | false
+----------------------------------------
+
+1. The group bawadmins is not a valid LDAP group.
+```
+
+**Is it safe to continue?**  
+**Yes, it is entirely safe to proceed.** You can safely ignore this specific group failure and continue with generating your Custom Resource and initiating the deployment. 
+
+The `LdapTest.jar` utility is strictly a local pre-flight helper tool and does not gate or block the Operator Lifecycle Manager installation. The actual CP4BA runtime engines (WebSphere Liberty) running inside your OpenShift cluster will bypass this helper script entirely, read your configurations directly, and flawlessly map your custom groups during pod initialization.
+
+
+#### Known Issue: Git Bash Syntax Errors During LDAP SSL Validation
+
+**The Issue**  
+When running the `cp4a-prerequisites.sh` validation script from a Windows workstation using Git Bash, you may encounter fatal syntax errors or `sudo` command failures. The console output typically shows an `error: unexpected argument '-s' found`, immediately followed by bash profile syntax errors complaining about unexpected tokens like `(`.
+
+**When It Occurs**  
+This occurs specifically when executing the pre-flight checks from a Windows environment with `LDAP_SSL_ENABLED="true"` (or `"yes"`) defined in your LDAP properties file.
+
+**The Root Cause**  
+The IBM prerequisite wrapper script (`helper/verification/ldap/cp4a-verification.sh`) was authored with the strict assumption that it will be executed on a Linux bastion host. Inside the SSL validation block, the script attempts to forcefully append the default IBM Java directory to the system path using a Linux-specific command:
+`sudo -s export PATH="/opt/ibm/java/jre/bin/:$PATH"... >> ~/.bashrc`
+
+Git Bash on Windows cannot process this `sudo -s` command correctly. Furthermore, because standard Windows `$PATH` variables contain parentheses (such as `C:\Program Files (x86)`), injecting the unquoted Windows path directly into your local `~/.bashrc` file corrupts the bash profile, causing immediate and cascading syntax errors.
+
+**How to Handle It**  
+If you are orchestrating the deployment from a Windows workstation, you must manually patch the script and clean your local environment:
+
+1. **Patch the Verification Script:** Open the `helper/verification/ldap/cp4a-verification.sh` file and locate the SSL validation block (search for `if [[ $ldap_ssl == "true"`). Find the line beginning with `sudo -s export PATH...` and comment it out by placing a `#` at the start of the line.
+2. **Clean Your Bash Profile:** Open your local Git Bash profile (e.g., `nano ~/.bashrc`) and delete the corrupted `PATH=` line that the script injected at the bottom of the file. Save and exit.
+3. **Verify Local Java:** Ensure that a valid Java JRE (specifically the `keytool` executable) is already available in your native Windows system path. The script relies on `keytool` to generate a temporary truststore from your provided certificate. Once the failing `sudo` command is bypassed, the local Windows Java installation will execute the truststore generation perfectly.
 
 ---
 
